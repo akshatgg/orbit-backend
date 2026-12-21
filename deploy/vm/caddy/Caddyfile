@@ -1,6 +1,5 @@
-# ORBIT_SITE comes from /etc/markai-orbit/site.env.
+# ORBIT_SITE comes from /etc/orbit/site.env.
 #
-#   ORBIT_SITE=:80              plain HTTP on the VM's IP (no domain yet)
 #   ORBIT_SITE=api.example.com  Caddy gets a Let's Encrypt certificate over
 #                               HTTP-01 and redirects HTTP to HTTPS
 #
@@ -8,6 +7,10 @@
 # `docker compose up -d web`.
 {$ORBIT_SITE} {
 	encode zstd gzip
-	reverse_proxy orbit:8090
+	reverse_proxy 127.0.0.1:8090
 	log
 }
+
+# Sites for the other apps on this VM live on the host, not in this public
+# repo: /etc/orbit/caddy.d/*.caddy (e.g. Loop's catch-all `:80` -> 127.0.0.1:5130).
+import /etc/caddy.d/*.caddy

@@ -1,19 +1,23 @@
-# markai-orbit on its GCE VM. One container holds Postgres 17 and the API
-# (Dockerfile.single); Caddy in front only terminates HTTP/HTTPS.
+# Orbit on loop-vm, which it shares with the Loop app (/opt/loop). One container
+# holds Postgres 17 and the API (Dockerfile.single); Caddy in front terminates
+# HTTP/HTTPS for both apps.
 #
-# Lives at /opt/markai-orbit on the VM. bin/deploy writes ORBIT_IMAGE into
-# /opt/markai-orbit/.env, which compose reads for the substitution below.
-name: markai-orbit
+# Lives at /opt/orbit on the VM. bin/deploy writes ORBIT_IMAGE into
+# /opt/orbit/.env, which compose reads for the substitution below.
+name: orbit
 
 services:
   orbit:
     image: ${ORBIT_IMAGE:?set by bin/deploy}
-    container_name: markai-orbit
+    container_name: orbit
     restart: unless-stopped
-    env_file: /etc/markai-orbit/orbit.env
+    env_file: /etc/orbit/orbit.env
+    # Loopback only: Caddy (host network) is the one public way in.
+    ports:
+      - "127.0.0.1:8090:8090"
     volumes:
       # The database. Without this mount every row is lost on the next deploy.
-      - /var/lib/markai-orbit/pgdata:/var/lib/postgresql/data
+      - /var/lib/orbit/pgdata:/var/lib/postgresql/data
     # Docker's 64 MB default /dev/shm is too small for Postgres parallel queries.
     shm_size: 256m
     # Measured peak under load: ~300 MiB for Postgres + API together.
@@ -32,17 +36,19 @@ services:
 
   web:
     image: caddy:2.11.4
-    container_name: markai-orbit-web
+    container_name: orbit-web
     restart: unless-stopped
     depends_on: [orbit]
-    ports:
-      - "80:80"
-      - "443:443"
-    env_file: /etc/markai-orbit/site.env
+    # Host network: Caddy owns ports 80/443 for the whole VM and reaches Orbit
+    # (127.0.0.1:8090) and Loop's web app (127.0.0.1:5130) on loopback.
+    network_mode: host
+    env_file: /etc/orbit/site.env
     volumes:
       # Mount the directory, not the file: a single-file bind mount keeps the
       # old inode and silently ignores a replaced Caddyfile.
       - ./caddy:/etc/caddy:ro
-      - /var/lib/markai-orbit/caddy:/data
+      # Host-only sites for the other apps on this VM (Loop), see the Caddyfile.
+      - /etc/orbit/caddy.d:/etc/caddy.d:ro
+      - /var/lib/orbit/caddy:/data
     logging:
       driver: gcplogs

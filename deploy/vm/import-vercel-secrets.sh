@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One-off: copy Orbit's production integration keys from the frontend's Vercel
-# project into Secret Manager as MARKAI_ORBIT_*. Prints names only, never values.
+# project into Secret Manager as ORBIT_*. Prints names only, never values.
 #   bash deploy/vm/import-vercel-secrets.sh ~/projects/orbits/orbit
 # The pulled file lives in a temp dir that is removed on exit. The app picks
 # the secrets up on the next deploy.
@@ -74,5 +74,5 @@ for pair in "${MAP[@]}"; do
     continue
   fi
   printf '%s' "$value" | bash "$HERE/set-secret.sh" "$dst" >/dev/null
-  echo "stored MARKAI_ORBIT_$dst  (from $src)"
+  echo "stored ORBIT_$dst  (from $src)"
 done
