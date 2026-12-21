@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# bin/backup
+#   pg_dump the Orbit database out of the running container and copy it to
+#   gs://orbitltd-storage/backups/. Runs nightly from orbit-backup.timer
+#   (installed by bin/deploy); the bucket deletes dumps older than 30 days.
+#
+# The database lives only on this VM's disk, so this bucket is the copy that
+# survives the VM being deleted.
+#
+# Restore a dump into the running container (replaces what is there):
+#   gcloud storage cp gs://orbitltd-storage/backups/<file>.dump /tmp/orbit.dump
+#   docker cp /tmp/orbit.dump orbit:/tmp/orbit.dump
+#   docker exec -u postgres orbit sh -c \
+#     'pg_restore --clean --if-exists --no-owner --role="${POSTGRES_USER:-orbit}" -d "${POSTGRES_DB:-orbit}" /tmp/orbit.dump'
+set -euo pipefail
+export PATH="/snap/bin:$PATH"
+
+BUCKET=gs://orbitltd-storage
+NAME="orbit-$(date -u +%Y%m%dT%H%M%SZ).dump"
+
+dump=$(mktemp /tmp/orbit-backup.XXXXXX)
+trap 'rm -f "$dump"' EXIT
+
+# Dump to a file first: a failed pg_dump must not upload a half-written backup.
+docker exec -u postgres orbit sh -c 'pg_dump -Fc -d "${POSTGRES_DB:-orbit}"' > "$dump"
+[ -s "$dump" ] || { echo "[backup] empty dump, nothing uploaded" >&2; exit 1; }
+
+gcloud storage cp --quiet "$dump" "$BUCKET/backups/$NAME"
+echo "[backup] uploaded $BUCKET/backups/$NAME ($(du -h "$dump" | cut -f1))"

@@ -1,72 +1,58 @@
 #!/usr/bin/env bash
-# One-time GCP setup for the markai-orbit VM. Run from the repo root:
+# One-time GCP setup for Orbit on loop-vm (project loop-akshat-9f1360), the VM it
+# shares with the Loop app. Run from the repo root:
 #   bash deploy/vm/bootstrap-gcp.sh
 # Safe to re-run: every step skips what already exists. Secrets are generated
 # here and piped straight into Secret Manager; nothing is printed or written.
+#
+# loop-vm itself (e2-medium, static IP loop-ip, firewall loop-allow-web for
+# 80/443) belongs to Loop and is not created here.
 set -euo pipefail
 
-PROJECT=markai-499512
+PROJECT=loop-akshat-9f1360
 REGION=us-central1
-ZONE=us-central1-a
-NAME=markai-orbit
-SA="$NAME-runtime@$PROJECT.iam.gserviceaccount.com"
+# loop-vm runs as the project's default compute service account.
+SA="435613077341-compute@developer.gserviceaccount.com"
+# Orbit's own bucket. bin/backup puts the nightly database dumps under backups/.
+BUCKET=gs://orbitltd-storage
 G=(--project "$PROJECT" --quiet)
 
 step() { echo; echo "==> $*"; }
 
-step "service account $SA"
-gcloud iam service-accounts describe "$SA" "${G[@]}" >/dev/null 2>&1 \
-  || gcloud iam service-accounts create "$NAME-runtime" "${G[@]}" --display-name "markai-orbit VM runtime"
+step "APIs: Secret Manager"
+gcloud services enable secretmanager.googleapis.com "${G[@]}"
 
-step "roles: log writer, image reader"
-gcloud projects add-iam-policy-binding "$PROJECT" --quiet --condition=None --format=none \
-  --member "serviceAccount:$SA" --role roles/logging.logWriter
-gcloud artifacts repositories add-iam-policy-binding markai "${G[@]}" --location "$REGION" --format=none \
+step "image reader on the loop registry"
+gcloud artifacts repositories add-iam-policy-binding loop "${G[@]}" --location "$REGION" --format=none \
   --member "serviceAccount:$SA" --role roles/artifactregistry.reader
 
-step "secrets MARKAI_ORBIT_{JWT_SECRET,CRON_SECRET,POSTGRES_PASSWORD}"
+step "secrets ORBIT_{JWT_SECRET,CRON_SECRET,POSTGRES_PASSWORD}"
 for s in JWT_SECRET CRON_SECRET POSTGRES_PASSWORD; do
-  id="MARKAI_ORBIT_$s"
+  id="ORBIT_$s"
   if ! gcloud secrets describe "$id" "${G[@]}" >/dev/null 2>&1; then
     openssl rand -hex 32 | tr -d '\n' \
       | gcloud secrets create "$id" "${G[@]}" --replication-policy automatic \
-          --labels app=markai-orbit --data-file=-
+          --labels app=orbit --data-file=-
   fi
   # Read access on these secrets only, not project-wide.
   gcloud secrets add-iam-policy-binding "$id" "${G[@]}" --format=none \
     --member "serviceAccount:$SA" --role roles/secretmanager.secretAccessor
 done
 
-step "static IP $NAME-ip"
-gcloud compute addresses describe "$NAME-ip" "${G[@]}" --region "$REGION" >/dev/null 2>&1 \
-  || gcloud compute addresses create "$NAME-ip" "${G[@]}" --region "$REGION"
-
-step "firewall: web open, SSH via IAP only"
-fw() { gcloud compute firewall-rules describe "$1" "${G[@]}" >/dev/null 2>&1 || gcloud compute firewall-rules create "$@" "${G[@]}"; }
-fw "$NAME-allow-web"     --network default --direction INGRESS --priority 1000 \
-   --action ALLOW --rules tcp:80,tcp:443 --source-ranges 0.0.0.0/0 --target-tags "$NAME"
-fw "$NAME-allow-iap-ssh" --network default --direction INGRESS --priority 900 \
-   --action ALLOW --rules tcp:22 --source-ranges 35.235.240.0/20 --target-tags "$NAME"
-fw "$NAME-deny-ssh"      --network default --direction INGRESS --priority 1000 \
-   --action DENY --rules tcp:22,tcp:3389 --source-ranges 0.0.0.0/0 --target-tags "$NAME"
-
-step "VM $NAME (e2-small, 20 GB pd-balanced, Ubuntu 24.04)"
-if ! gcloud compute instances describe "$NAME" "${G[@]}" --zone "$ZONE" >/dev/null 2>&1; then
-  gcloud compute instances create "$NAME" "${G[@]}" --zone "$ZONE" \
-    --machine-type e2-small \
-    --image-family ubuntu-2404-lts-amd64 --image-project ubuntu-os-cloud \
-    --boot-disk-size 20GB --boot-disk-type pd-balanced \
-    --address "$NAME-ip" --tags "$NAME" --labels app=markai-orbit \
-    --service-account "$SA" --scopes cloud-platform \
-    --metadata-from-file startup-script=deploy/vm/startup.sh \
-    --shielded-secure-boot --shielded-vtpm --shielded-integrity-monitoring \
-    --deletion-protection
+step "bucket $BUCKET (private, dumps under backups/ kept 30 days)"
+if ! gcloud storage buckets describe "$BUCKET" "${G[@]}" >/dev/null 2>&1; then
+  gcloud storage buckets create "$BUCKET" "${G[@]}" --location "$REGION" \
+    --uniform-bucket-level-access --public-access-prevention
 fi
-
-step "daily disk snapshots (policy cms-vm-daily)"
-gcloud compute disks add-resource-policies "$NAME" "${G[@]}" --zone "$ZONE" \
-  --resource-policies cms-vm-daily 2>/dev/null || echo "(already attached)"
+lifecycle=$(mktemp)
+cat > "$lifecycle" <<'JSON'
+{"rule": [{"action": {"type": "Delete"}, "condition": {"age": 30, "matchesPrefix": ["backups/"]}}]}
+JSON
+gcloud storage buckets update "$BUCKET" "${G[@]}" --lifecycle-file "$lifecycle" \
+  --update-labels app=orbit
+rm -f "$lifecycle"
+# Read/write on this bucket only, not project-wide.
+gcloud storage buckets add-iam-policy-binding "$BUCKET" "${G[@]}" --format=none \
+  --member "serviceAccount:$SA" --role roles/storage.objectAdmin
 
 step "done"
-gcloud compute instances describe "$NAME" "${G[@]}" --zone "$ZONE" \
-  --format="value(name,status,networkInterfaces[0].accessConfigs[0].natIP)"

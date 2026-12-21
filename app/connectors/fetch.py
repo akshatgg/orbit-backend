@@ -19,7 +19,7 @@ from app.core.config import settings
 
 from . import js, urls
 
-USER_AGENT = "ORBIT event sync (+https://orbit.akshatgg.in)"
+USER_AGENT = "ORBIT event sync (+https://orbitltd.in)"
 TIMEOUT_SECONDS = 15.0
 MAX_BYTES = 5 * 1024 * 1024
 MAX_REDIRECTS = 3

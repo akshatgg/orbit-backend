@@ -39,7 +39,7 @@ TIMEOUT_SECONDS = 5.0
 MAX_BYTES = 1024 * 1024
 MAX_REDIRECTS = 3
 PREVIEWS_AT_ONCE = 4
-USER_AGENT = "ORBIT link preview (+https://orbit.akshatgg.in)"
+USER_AGENT = "ORBIT link preview (+https://orbitltd.in)"
 DEFAULT_PORTS = {"http": 80, "https": 443}
 
 _URL = re.compile(r"https?://[^\s<>\"'`]+", re.IGNORECASE)

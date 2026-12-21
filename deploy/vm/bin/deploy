@@ -6,8 +6,13 @@ set -euo pipefail
 export PATH="/snap/bin:$PATH"
 
 IMAGE=${1:?usage: deploy <image>}
-ROOT=/opt/markai-orbit
+ROOT=/opt/orbit
 cd "$ROOT"
+
+# Host directories. /etc/orbit/site.env (ORBIT_SITE, BACKEND_URL, FRONTEND_URL,
+# CORS_ORIGINS) and /etc/orbit/caddy.d/ are written by hand once per host.
+mkdir -p /etc/orbit/caddy.d /var/lib/orbit/pgdata /var/lib/orbit/caddy
+chmod 700 /etc/orbit
 
 # Short-lived token from the VM's service account; no credential helper needed.
 gcloud auth print-access-token \
@@ -26,17 +31,44 @@ docker compose up -d --remove-orphans
 
 status=none
 for _ in $(seq 1 90); do
-  status=$(docker inspect -f '{{.State.Health.Status}}' markai-orbit 2>/dev/null || echo none)
+  status=$(docker inspect -f '{{.State.Health.Status}}' orbit 2>/dev/null || echo none)
   [ "$status" = healthy ] && break
   [ "$status" = unhealthy ] && break
   sleep 5
 done
 if [ "$status" != healthy ]; then
-  echo "[deploy] markai-orbit is $status" >&2
-  docker logs --tail 60 markai-orbit >&2 || true
+  echo "[deploy] orbit is $status" >&2
+  docker logs --tail 60 orbit >&2 || true
   exit 1
 fi
 
 # The image just replaced is unused now.
 docker image prune -af >/dev/null || true
+
+# Nightly database dump to the bucket (bin/backup). Rewritten on every deploy so
+# a change to the schedule ships with the repo like everything else here.
+cat > /etc/systemd/system/orbit-backup.service <<UNIT
+[Unit]
+Description=Dump the orbit database to its bucket
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=$ROOT/bin/backup
+UNIT
+cat > /etc/systemd/system/orbit-backup.timer <<'UNIT'
+[Unit]
+Description=Nightly orbit database backup
+
+[Timer]
+OnCalendar=*-*-* 03:00:00 UTC
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now orbit-backup.timer >/dev/null 2>&1
+
 echo "[deploy] healthy: $IMAGE"
